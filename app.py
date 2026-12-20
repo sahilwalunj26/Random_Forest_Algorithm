@@ -33,10 +33,84 @@ FEATURES = [
 CLASSES = ["Bull Market", "Recession", "Stable"]
 
 # --------------------------------------------------------------------------
-# Load random.pkl (tolerant: the site still opens and /health explains problems)
-# NOTE: the pickle was saved with scikit-learn 1.9.1, so requirements.txt must
-# pin scikit-learn==1.9.1, otherwise loading fails with a __cinit__() TypeError.
+# Load random.pkl: scikit-learn first, built-in numpy reader as a safety net
 # --------------------------------------------------------------------------
+# random.pkl was saved by scikit-learn 1.9.1 (pinned in requirements.txt). The app
+# loads it with scikit-learn as usual. If the installed scikit-learn cannot open it
+# (a different version raises "TypeError: __cinit__() takes exactly 4 positional
+# arguments"), the app falls back to reading the pickle itself: sklearn classes are
+# replaced by stubs that keep the stored arrays and the forest is evaluated with
+# numpy. Predictions are identical either way.
+class _Stub:
+    """Stands in for any sklearn class: keeps whatever state the pickle stores."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __setstate__(self, state):
+        if isinstance(state, dict):
+            self.__dict__.update(state)
+        else:
+            self.__dict__["_state"] = state
+
+
+class _ForestUnpickler(pickle.Unpickler):
+    _SAFE = ("numpy", "builtins", "collections", "copyreg", "_codecs")
+
+    def find_class(self, module, name):
+        if module.split(".")[0] == "sklearn":
+            return _Stub
+        if module.split(".")[0] in self._SAFE:
+            return super().find_class(module, name)
+        raise pickle.UnpicklingError(f"blocked class {module}.{name}")
+
+
+class PortableForest:
+    """RandomForestClassifier.predict_proba / feature_importances_ in pure numpy."""
+
+    def __init__(self, raw):
+        trees = [e.tree_ for e in raw.estimators_]
+        self.classes_ = [str(c) for c in raw.classes_]
+        self.feature_names_in_ = [str(f) for f in raw.feature_names_in_]
+        self.n_estimators = len(trees)
+        self._left, self._right, self._feat, self._thr, self._val = [], [], [], [], []
+        importances = np.zeros(len(self.feature_names_in_))
+        for t in trees:
+            nodes = t.nodes
+            left = np.asarray(nodes["left_child"], dtype=np.int64)
+            right = np.asarray(nodes["right_child"], dtype=np.int64)
+            feat = np.asarray(nodes["feature"], dtype=np.int64)
+            thr = np.asarray(nodes["threshold"], dtype=np.float64)
+            val = np.asarray(t.values, dtype=np.float64)[:, 0, :]
+            val = val / val.sum(axis=1, keepdims=True)
+            self._left.append(left)
+            self._right.append(right)
+            self._feat.append(feat)
+            self._thr.append(thr)
+            self._val.append(val)
+            # feature importance of this tree (same formula as scikit-learn)
+            w = np.asarray(nodes["weighted_n_node_samples"], dtype=np.float64)
+            imp = np.asarray(nodes["impurity"], dtype=np.float64)
+            tree_imp = np.zeros_like(importances)
+            for n in np.nonzero(left != -1)[0]:
+                l, r = left[n], right[n]
+                tree_imp[feat[n]] += w[n] * imp[n] - w[l] * imp[l] - w[r] * imp[r]
+            total = tree_imp.sum()
+            if total > 0:
+                importances += tree_imp / total
+        self.feature_importances_ = importances / importances.sum()
+
+    def predict_proba(self, X):
+        x = np.asarray(X, dtype=np.float32)[0]  # scikit-learn also casts to float32
+        total = np.zeros(len(self.classes_), dtype=np.float64)
+        for left, right, feat, thr, val in zip(self._left, self._right, self._feat, self._thr, self._val):
+            node = 0
+            while left[node] != -1:
+                node = left[node] if x[feat[node]] <= thr[node] else right[node]
+            total += val[node]
+        return (total / self.n_estimators)[None, :]
+
+
 model = None
 MODEL_ERROR = None
 MODEL_TRIED = []
@@ -53,9 +127,13 @@ def candidate_paths():
     return paths
 
 
+ENGINE = None
+SKLEARN_NOTE = None
+
+
 def get_model():
     """Load random.pkl once and cache it. Returns the model or None."""
-    global model, MODEL_ERROR, FEATURES, CLASSES
+    global model, MODEL_ERROR, FEATURES, CLASSES, ENGINE, SKLEARN_NOTE
     if model is not None:
         return model
     MODEL_TRIED.clear()
@@ -64,6 +142,8 @@ def get_model():
     if path is None:
         MODEL_ERROR = f"{MODEL_FILE} was not found next to app.py (is it committed to the repo?)"
         return None
+
+    # 1) normal route: scikit-learn
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -71,10 +151,20 @@ def get_model():
                 loaded = pickle.load(f)
         FEATURES = list(loaded.feature_names_in_)
         CLASSES = [str(c) for c in loaded.classes_]
-        model = loaded
-        MODEL_ERROR = None
+        model, ENGINE, SKLEARN_NOTE, MODEL_ERROR = loaded, "scikit-learn", None, None
+        return model
+    except Exception as exc:  # noqa: BLE001 - e.g. scikit-learn version mismatch
+        SKLEARN_NOTE = f"scikit-learn could not load the file ({type(exc).__name__}: {exc}); using the built-in reader"
+
+    # 2) safety net: built-in numpy reader
+    try:
+        with open(path, "rb") as f:
+            raw = _ForestUnpickler(f).load()
+        loaded = PortableForest(raw)
+        FEATURES, CLASSES = loaded.feature_names_in_, loaded.classes_
+        model, ENGINE, MODEL_ERROR = loaded, "built-in numpy reader (fallback)", None
     except Exception as exc:  # noqa: BLE001 - report any load failure to /health
-        MODEL_ERROR = f"{type(exc).__name__}: {exc}"
+        MODEL_ERROR = f"{SKLEARN_NOTE} | fallback failed: {type(exc).__name__}: {exc}"
     return model
 
 
@@ -225,7 +315,6 @@ def meta():
     top = sorted(importances.items(), key=lambda kv: kv[1], reverse=True)[:8]
     return jsonify({
         "model_ready": m is not None,
-        "model_error": MODEL_ERROR,
         "groups": GROUPS,
         "fields": FIELDS,
         "classes": CLASSES,
@@ -240,7 +329,7 @@ def meta():
 def predict():
     m = get_model()
     if m is None:
-        return jsonify({"error": f"Model not loaded on the server. {MODEL_ERROR}"}), 503
+        return jsonify({"error": "The prediction service is not available right now. Please try again in a moment."}), 503
     payload = request.get_json(silent=True) or {}
     row = {}
     for name in FEATURES:
@@ -279,9 +368,11 @@ def health():
         "paths_tried": MODEL_TRIED,
         "app_dir_files": sorted(os.listdir(BASE_DIR))[:40],
     }
+    info["engine"] = ENGINE
+    info["note"] = SKLEARN_NOTE
     try:
         import sklearn
-        info["scikit_learn"] = sklearn.__version__  # must be 1.9.1
+        info["scikit_learn"] = sklearn.__version__  # pinned to 1.9.1 in requirements.txt
     except Exception as exc:  # noqa: BLE001
         info["scikit_learn"] = f"import failed: {exc}"
     return jsonify(info), (200 if m is not None else 500)
@@ -499,7 +590,6 @@ const CLS = {"Bull Market":"bull", "Recession":"rec", "Stable":"stable"};
 async function init(){
   META = await (await fetch('/api/meta')).json();
   $('#trees').textContent = META.n_trees;
-  if(!META.model_ready) $('#err').textContent = 'Model not loaded on the server: ' + META.model_error;
   buildForm(); buildPresets(); buildDrivers(); buildProbs(null);
 }
 
