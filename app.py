@@ -36,24 +36,38 @@ IMPORTANCES = dict(zip(FEATURES, [float(x) for x in model.feature_importances_])
 # --------------------------------------------------------------------------
 # Categorical labels
 # --------------------------------------------------------------------------
-# The model was trained on LABEL-ENCODED categories (numbers), and the encoders
-# were not saved inside random.pkl. Replace the lists below with your real
-# names IN THE SAME ORDER as your LabelEncoder.classes_ (alphabetical order
-# if you used sklearn's LabelEncoder). The position in the list = the code the
-# model receives. Example:
-#   "industry": ["Automotive", "Banking", "E-commerce", "Healthcare", ...]
+# The model was trained on LABEL-ENCODED categories (alphabetical order, like
+# sklearn's LabelEncoder), so the model receives the POSITION of each name in
+# the sorted list below. These lists come straight from your dataset
+# (tech_layoffs_hiring_trends_elite_v2). Do not reorder them.
+#
+# hiring_trend and top_hiring_role are NOT in the CSV you shared, so their real
+# names are unknown: paste the sorted unique values from your full dataset in
+# those two lists (same count: 4 and 8) and the UI will show proper names.
 CATEGORY_LABELS = {
-    "company_name": [f"Company #{i}" for i in range(20)],
-    "industry": [f"Industry #{i}" for i in range(7)],
-    "country": [f"Country #{i}" for i in range(6)],
-    "company_size": [f"Size class #{i}" for i in range(4)],
-    "reason_for_layoffs": [f"Reason #{i}" for i in range(5)],
-    "hiring_trend": [f"Hiring trend #{i}" for i in range(4)],
-    "top_hiring_role": [f"Role #{i}" for i in range(8)],
+    "company_name": [
+        "Adobe", "Airbnb", "Amazon", "Anthropic", "Apple", "Databricks", "Google",
+        "Intel", "Meta", "Microsoft", "NVIDIA", "Netflix", "OpenAI", "Oracle",
+        "Palantir", "SAP", "Salesforce", "Spotify", "Stripe", "Uber",
+    ],
+    "industry": ["AI", "Cloud", "Cybersecurity", "E-Commerce", "FinTech", "Gaming", "Social Media"],
+    "country": ["Canada", "Germany", "India", "Singapore", "UK", "USA"],
+    "company_size": ["Big Tech", "Enterprise", "Mid-size", "Startup"],
+    "reason_for_layoffs": [
+        "AI Automation", "Cost Cutting", "Market Slowdown",
+        "Overhiring Correction", "Restructuring",
+    ],
+    "hiring_trend": [f"Hiring trend #{i}" for i in range(4)],      # not in CSV
+    "top_hiring_role": [f"Role #{i}" for i in range(8)],           # not in CSV
 }
 
+# Month is also label-encoded alphabetically: Apr=0, Aug=1, Dec=2, Feb=3, Jan=4,
+# Jul=5, Jun=6, Mar=7, May=8, Nov=9, Oct=10, Sep=11. We show months in calendar
+# order but send the model its alphabetical code.
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+MONTH_CODE = {m: i for i, m in enumerate(sorted(MONTHS))}
+YEARS = [2024, 2025, 2026]
 
 
 def cat(key):
@@ -86,18 +100,18 @@ FIELDS = [
      "kind": "select", "options": cat("company_size"), "default": 1},
     {"key": "month", "group": "profile", "label": "Month",
      "kind": "select",
-     "options": [{"value": i + 1, "label": m} for i, m in enumerate(MONTHS)],
-     "default": 6},
+     "options": [{"value": MONTH_CODE[m], "label": m} for m in MONTHS],
+     "default": MONTH_CODE["Jun"]},
     {"key": "year", "group": "profile", "label": "Year",
      "kind": "select",
-     "options": [{"value": 2024, "label": "2024"}, {"value": 2025, "label": "2025"}],
+     "options": [{"value": y, "label": str(y)} for y in YEARS],
      "default": 2025},
     # ---- layoffs
     {"key": "layoffs_count", "group": "layoffs", "label": "Layoffs count",
-     "kind": "slider", "min": 0, "max": 15000, "step": 10, "default": 2400,
+     "kind": "slider", "min": 0, "max": 20000, "step": 10, "default": 2700,
      "unit": "people"},
     {"key": "layoff_percentage", "group": "layoffs", "label": "Layoff percentage",
-     "kind": "slider", "min": 0, "max": 30, "step": 0.1, "default": 9, "unit": "%"},
+     "kind": "slider", "min": 0, "max": 40, "step": 0.1, "default": 9.4, "unit": "%"},
     {"key": "reason_for_layoffs", "group": "layoffs", "label": "Reason for layoffs",
      "kind": "select", "options": cat("reason_for_layoffs"), "default": 1},
     {"key": "ai_automation_impact", "group": "layoffs", "label": "AI automation impact",
