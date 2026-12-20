@@ -178,11 +178,8 @@ get_model()
 # the sorted list below. These lists come straight from your dataset
 # (tech_layoffs_hiring_trends_elite_v2). Do not reorder them.
 #
-# TODO: hiring_trend (4 values) and top_hiring_role (8 values) are NOT in the
-# selected-columns CSV, so their real names are unknown. On your FULL dataset run:
-#     import pandas as pd; df = pd.read_csv("tech_layoffs_hiring_trends_elite_v2.csv")
-#     print(sorted(df["hiring_trend"].unique())); print(sorted(df["top_hiring_role"].unique()))
-# and paste the two printed lists below (keep the sorted/alphabetical order).
+# hiring_trend and top_hiring_role come from the full dataset (the lists you sent
+# were in order of appearance; the model uses alphabetical codes, so they are sorted).
 CATEGORY_LABELS = {
     "company_name": [
         "Adobe", "Airbnb", "Amazon", "Anthropic", "Apple", "Databricks", "Google",
@@ -196,8 +193,11 @@ CATEGORY_LABELS = {
         "AI Automation", "Cost Cutting", "Market Slowdown",
         "Overhiring Correction", "Restructuring",
     ],
-    "hiring_trend": [f"Hiring trend #{i}" for i in range(4)],      # not in CSV
-    "top_hiring_role": [f"Role #{i}" for i in range(8)],           # not in CSV
+    "hiring_trend": ["Aggressive Hiring", "Downsizing", "Hiring Freeze", "Moderate Hiring"],
+    "top_hiring_role": [
+        "Cloud Engineer", "Cybersecurity Analyst", "Data Scientist", "DevOps Engineer",
+        "Frontend Developer", "ML Engineer", "Product Manager", "Software Engineer",
+    ],
 }
 
 # Month is also label-encoded alphabetically: Apr=0, Aug=1, Dec=2, Feb=3, Jan=4,
@@ -264,9 +264,11 @@ FIELDS = [
      "kind": "slider", "min": 0, "max": 10000, "step": 10, "default": 2300,
      "unit": "roles"},
     {"key": "hiring_trend", "group": "hiring", "label": "Hiring trend",
-     "kind": "select", "options": cat("hiring_trend"), "default": 1},
+     "kind": "select", "options": cat("hiring_trend"),
+     "default": CATEGORY_LABELS["hiring_trend"].index("Moderate Hiring")},
     {"key": "top_hiring_role", "group": "hiring", "label": "Top hiring role",
-     "kind": "select", "options": cat("top_hiring_role"), "default": 3},
+     "kind": "select", "options": cat("top_hiring_role"),
+     "default": CATEGORY_LABELS["top_hiring_role"].index("Software Engineer")},
     {"key": "remote_jobs_percentage", "group": "hiring", "label": "Remote jobs",
      "kind": "slider", "min": 0, "max": 100, "step": 1, "default": 50, "unit": "%"},
     {"key": "stock_growth_percent", "group": "hiring", "label": "Stock growth",
