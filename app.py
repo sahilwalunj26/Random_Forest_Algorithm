@@ -33,7 +33,9 @@ FEATURES = [
 CLASSES = ["Bull Market", "Recession", "Stable"]
 
 # --------------------------------------------------------------------------
-# Load the model (tolerant: the site still opens and /health explains problems)
+# Load random.pkl (tolerant: the site still opens and /health explains problems)
+# NOTE: the pickle was saved with scikit-learn 1.9.1, so requirements.txt must
+# pin scikit-learn==1.9.1, otherwise loading fails with a __cinit__() TypeError.
 # --------------------------------------------------------------------------
 model = None
 MODEL_ERROR = None
@@ -86,9 +88,11 @@ get_model()
 # the sorted list below. These lists come straight from your dataset
 # (tech_layoffs_hiring_trends_elite_v2). Do not reorder them.
 #
-# hiring_trend and top_hiring_role are NOT in the CSV you shared, so their real
-# names are unknown: paste the sorted unique values from your full dataset in
-# those two lists (same count: 4 and 8) and the UI will show proper names.
+# TODO: hiring_trend (4 values) and top_hiring_role (8 values) are NOT in the
+# selected-columns CSV, so their real names are unknown. On your FULL dataset run:
+#     import pandas as pd; df = pd.read_csv("tech_layoffs_hiring_trends_elite_v2.csv")
+#     print(sorted(df["hiring_trend"].unique())); print(sorted(df["top_hiring_role"].unique()))
+# and paste the two printed lists below (keep the sorted/alphabetical order).
 CATEGORY_LABELS = {
     "company_name": [
         "Adobe", "Airbnb", "Amazon", "Anthropic", "Apple", "Databricks", "Google",
@@ -277,7 +281,7 @@ def health():
     }
     try:
         import sklearn
-        info["scikit_learn"] = sklearn.__version__
+        info["scikit_learn"] = sklearn.__version__  # must be 1.9.1
     except Exception as exc:  # noqa: BLE001
         info["scikit_learn"] = f"import failed: {exc}"
     return jsonify(info), (200 if m is not None else 500)
