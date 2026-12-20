@@ -10,28 +10,73 @@ Production:    gunicorn app:app --bind 0.0.0.0:$PORT
 
 import os
 import pickle
+import sys
 import warnings
 
 import numpy as np
-import pandas as pd
 from flask import Flask, jsonify, render_template_string, request
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-MODEL_PATH = os.environ.get("MODEL_PATH", os.path.join(BASE_DIR, "random.pkl"))
+MODEL_FILE = "random.pkl"
 
 app = Flask(__name__)
 
-# --------------------------------------------------------------------------
-# Load model once at start-up
-# --------------------------------------------------------------------------
-with warnings.catch_warnings():
-    warnings.simplefilter("ignore")
-    with open(MODEL_PATH, "rb") as f:
-        model = pickle.load(f)
+# Feature order the model was trained with (used until the model is loaded)
+FEATURES = [
+    "company_name", "industry", "country", "company_size", "month", "year",
+    "layoffs_count", "layoff_percentage", "reason_for_layoffs",
+    "ai_automation_impact", "ai_replacement_risk", "open_roles", "hiring_trend",
+    "remote_jobs_percentage", "top_hiring_role", "stock_growth_percent",
+    "revenue_growth_percent", "salary_budget_change", "ai_adoption_level",
+    "employee_sentiment", "job_security_score",
+]
+CLASSES = ["Bull Market", "Recession", "Stable"]
 
-FEATURES = list(model.feature_names_in_)
-CLASSES = [str(c) for c in model.classes_]
-IMPORTANCES = dict(zip(FEATURES, [float(x) for x in model.feature_importances_]))
+# --------------------------------------------------------------------------
+# Load the model (tolerant: the site still opens and /health explains problems)
+# --------------------------------------------------------------------------
+model = None
+MODEL_ERROR = None
+MODEL_TRIED = []
+
+
+def candidate_paths():
+    paths = []
+    if os.environ.get("MODEL_PATH"):
+        paths.append(os.environ["MODEL_PATH"])
+    for folder in (BASE_DIR, os.getcwd(), "/var/task", os.path.join(BASE_DIR, "model")):
+        p = os.path.join(folder, MODEL_FILE)
+        if p not in paths:
+            paths.append(p)
+    return paths
+
+
+def get_model():
+    """Load random.pkl once and cache it. Returns the model or None."""
+    global model, MODEL_ERROR, FEATURES, CLASSES
+    if model is not None:
+        return model
+    MODEL_TRIED.clear()
+    MODEL_TRIED.extend(candidate_paths())
+    path = next((p for p in MODEL_TRIED if os.path.isfile(p)), None)
+    if path is None:
+        MODEL_ERROR = f"{MODEL_FILE} was not found next to app.py (is it committed to the repo?)"
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with open(path, "rb") as f:
+                loaded = pickle.load(f)
+        FEATURES = list(loaded.feature_names_in_)
+        CLASSES = [str(c) for c in loaded.classes_]
+        model = loaded
+        MODEL_ERROR = None
+    except Exception as exc:  # noqa: BLE001 - report any load failure to /health
+        MODEL_ERROR = f"{type(exc).__name__}: {exc}"
+    return model
+
+
+get_model()
 
 # --------------------------------------------------------------------------
 # Categorical labels
@@ -171,20 +216,27 @@ def home():
 
 @app.get("/api/meta")
 def meta():
-    top = sorted(IMPORTANCES.items(), key=lambda kv: kv[1], reverse=True)[:8]
+    m = get_model()
+    importances = dict(zip(FEATURES, [float(x) for x in m.feature_importances_])) if m else {}
+    top = sorted(importances.items(), key=lambda kv: kv[1], reverse=True)[:8]
     return jsonify({
+        "model_ready": m is not None,
+        "model_error": MODEL_ERROR,
         "groups": GROUPS,
         "fields": FIELDS,
         "classes": CLASSES,
         "class_style": CLASS_STYLE,
         "presets": PRESETS,
         "importances": [{"key": k, "label": FIELD_MAP[k]["label"], "value": v} for k, v in top],
-        "n_trees": int(model.n_estimators),
+        "n_trees": int(m.n_estimators) if m else 0,
     })
 
 
 @app.post("/predict")
 def predict():
+    m = get_model()
+    if m is None:
+        return jsonify({"error": f"Model not loaded on the server. {MODEL_ERROR}"}), 503
     payload = request.get_json(silent=True) or {}
     row = {}
     for name in FEATURES:
@@ -195,8 +247,10 @@ def predict():
         except (TypeError, ValueError):
             return jsonify({"error": f"'{FIELD_MAP[name]['label']}' must be a number"}), 400
 
-    X = pd.DataFrame([row], columns=FEATURES)
-    proba = model.predict_proba(X)[0]
+    X = np.array([[row[name] for name in FEATURES]], dtype=float)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # model was fitted with column names
+        proba = m.predict_proba(X)[0]
     idx = int(np.argmax(proba))
     label = CLASSES[idx]
 
@@ -211,7 +265,22 @@ def predict():
 
 @app.get("/health")
 def health():
-    return jsonify({"status": "ok", "model": type(model).__name__, "features": len(FEATURES)})
+    m = get_model()
+    info = {
+        "status": "ok" if m is not None else "error",
+        "model_error": MODEL_ERROR,
+        "model": type(m).__name__ if m is not None else None,
+        "features": len(FEATURES),
+        "python": sys.version.split()[0],
+        "paths_tried": MODEL_TRIED,
+        "app_dir_files": sorted(os.listdir(BASE_DIR))[:40],
+    }
+    try:
+        import sklearn
+        info["scikit_learn"] = sklearn.__version__
+    except Exception as exc:  # noqa: BLE001
+        info["scikit_learn"] = f"import failed: {exc}"
+    return jsonify(info), (200 if m is not None else 500)
 
 
 # --------------------------------------------------------------------------
@@ -426,6 +495,7 @@ const CLS = {"Bull Market":"bull", "Recession":"rec", "Stable":"stable"};
 async function init(){
   META = await (await fetch('/api/meta')).json();
   $('#trees').textContent = META.n_trees;
+  if(!META.model_ready) $('#err').textContent = 'Model not loaded on the server: ' + META.model_error;
   buildForm(); buildPresets(); buildDrivers(); buildProbs(null);
 }
 
