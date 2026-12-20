@@ -1,6 +1,5 @@
 Flask
 scikit-learn
 numpy
-pandas
 scipy
 gunicorn
